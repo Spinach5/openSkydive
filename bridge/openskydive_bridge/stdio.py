@@ -24,12 +24,15 @@ def claim_stdout() -> TextIO:
 def stdin_reader() -> Callable[[], Awaitable[str]]:
     """Return the coroutine that reads the next command line from stdin; ``""`` is the end of input.
 
+    Commands are UTF-8, as the app writes them, whatever code page or locale this process started with.
+
     On Windows a thread blocked in ``ReadFile`` on the stdin pipe stalls every other call that asks about that
     handle. Loading a DLL that brings its own C runtime does ask (the runtime checks each standard handle while it
     starts), so the first ``import numpy`` in any thread hung until the app sent another line, and the first task
     sat at Thinking. There the pipe is polled with ``PeekNamedPipe`` and read only when bytes are waiting, so no
     read is ever left pending. Elsewhere, and when stdin is not a pipe, a thread reads lines as before.
     """
+    sys.stdin.reconfigure(encoding="utf-8", errors="strict")
     if sys.platform == "win32":
         lines = _WindowsPipeLines.open(sys.stdin)
         if lines is not None:
@@ -77,9 +80,9 @@ class _WindowsPipeLines:
         handle = msvcrt.get_osfhandle(fd)
         if kernel32.GetFileType(handle) != cls._FILE_TYPE_PIPE:
             return None
-        # The same text sys.stdin.readline gives: its encoding and error handling, universal newlines.
+        # Commands are UTF-8, as the app writes them; universal newlines as sys.stdin.readline.
         decoder = io.IncrementalNewlineDecoder(
-            codecs.getincrementaldecoder(stream.encoding)(stream.errors or "strict"), translate=True,
+            codecs.getincrementaldecoder("utf-8")("strict"), translate=True,
         )
         return cls(fd, handle, kernel32, decoder)
 

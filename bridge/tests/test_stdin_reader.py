@@ -5,6 +5,7 @@ sent another line, so the first task sat at Thinking (``stdin_reader``). These t
 child process whose stdin is a pipe, as the app starts it.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -42,11 +43,28 @@ asyncio.run(main())
 """
 
 
-def _child(program):
+# Turns one finish command from stdin into the done event the bridge writes back.
+FINISH_UTF8 = """
+import asyncio
+from openskydive_bridge.protocol import Event, encode_event, parse_command
+from openskydive_bridge.stdio import claim_stdout, stdin_reader
+
+async def main():
+    events = claim_stdout()
+    read_line = stdin_reader()
+    command = parse_command(await read_line())
+    done = Event("done", {"task": command.task, "summary": command.summary, "steps": 0})
+    print(encode_event(done, lambda text: text), file=events, flush=True)
+
+asyncio.run(main())
+"""
+
+
+def _child(program, **env):
     return subprocess.Popen(
         [sys.executable, "-c", program],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env={**os.environ, "PYTHONUTF8": "1"},  # the same text on every platform; the app sends UTF-8
+        env={**os.environ, "PYTHONUTF8": "0", **env},
     )
 
 
@@ -57,6 +75,19 @@ def test_lines_come_through_whole_and_the_end_of_input_is_empty():
     # As sys.stdin.readline: Windows translates "\r\n", macOS and Linux keep it.
     first = "'start ✓\\n'" if sys.platform == "win32" else "'start ✓\\r\\n'"
     assert out.decode().splitlines() == [first, "'second\\n'", "'last without newline'", "EOF"]
+
+
+def test_commands_are_read_as_utf8_whatever_the_process_code_page():
+    # Windows starts Python on the system code page; the app writes commands as UTF-8. A surrogate left by
+    # decoding it as GBK also fails to write the done event, leaving the task in working.
+    summary = "链路验证通过（begin/finish）"
+    line = json.dumps({"dir": "command", "type": "finish", "task": "t1", "summary": summary}) + "\n"
+    child = _child(FINISH_UTF8, PYTHONIOENCODING="gbk:surrogateescape")
+    out, err = child.communicate(line.encode("utf-8"), timeout=30)
+    assert child.returncode == 0, err.decode(errors="replace")
+    assert json.loads(out.decode("utf-8")) == {
+        "dir": "event", "type": "done", "task": "t1", "summary": summary, "steps": 0,
+    }
 
 
 def test_a_line_written_in_pieces_is_read_once_it_is_complete():
