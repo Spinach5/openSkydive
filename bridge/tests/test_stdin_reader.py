@@ -13,9 +13,12 @@ import sys
 import pytest
 
 # Reads lines with the bridge's reader and echoes each one back as repr(), then "EOF" at the end of input.
+# The echo is UTF-8, as the tests decode it: a Windows code page has no "✓" to print.
 ECHO = """
 import asyncio, sys
 from openskydive_bridge.stdio import stdin_reader
+
+sys.stdout.reconfigure(encoding="utf-8")
 
 async def main():
     read_line = stdin_reader()
@@ -81,7 +84,9 @@ def test_commands_are_read_as_utf8_whatever_the_process_code_page():
     # Windows starts Python on the system code page; the app writes commands as UTF-8. A surrogate left by
     # decoding it as GBK also fails to write the done event, leaving the task in working.
     summary = "链路验证通过（begin/finish）"
-    line = json.dumps({"dir": "command", "type": "finish", "task": "t1", "summary": summary}) + "\n"
+    command = {"dir": "command", "type": "finish", "task": "t1", "summary": summary}
+    # Raw UTF-8, as the app sends it: escaped to ASCII the line reads the same on every code page.
+    line = json.dumps(command, ensure_ascii=False) + "\n"
     child = _child(FINISH_UTF8, PYTHONIOENCODING="gbk:surrogateescape")
     out, err = child.communicate(line.encode("utf-8"), timeout=30)
     assert child.returncode == 0, err.decode(errors="replace")
